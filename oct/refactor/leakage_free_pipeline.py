@@ -1456,6 +1456,133 @@ def _plot_strategy_2(regression, path):
     plt.close(figure)
 
 
+def _data_analysis_blocks():
+    """Methods text. Each item is (heading level or 0 for a body paragraph, text)."""
+    return (
+        (3, "Cohort, coding, and missing values"),
+        (0,
+         "The analysis unit was the child. The source table was data-oct.csv, with 504 rows and "
+         "504 distinct national identifiers, and that file was not overwritten. Sex was taken from "
+         "the source gender field: code 1 was a girl and code 2 was a boy. The analysis variable was "
+         "an indicator that the child was a boy, and any other sex code was missing. Gestational age "
+         "outside 20–45 weeks, birth order outside 1–20, and maternal age during pregnancy outside "
+         "12–55 years were set to missing. Maternal underweight, gestational hypertension, and "
+         "gestational diabetes are yes/no items in the source file. Code 1 was yes and code 2 was no. "
+         "Code 3, and any other value, was missing. For maternal underweight this was one record; "
+         "the same rule was applied to hypertension and gestational diabetes. A missingness indicator "
+         "was stored for each of these seven baseline fields. Pregnancy-loss history and delivery type "
+         "were left out of every model."),
+        (0,
+         "Stored Z-scores with an absolute value above 8 were set to missing before either outcome "
+         "was built. Birth weight outside 400–6000 g, birth length outside 25–65 cm, and birth head "
+         "circumference outside 25–60 cm were set to missing. Weight at 6, 12, 18, 24, 36, and 48 "
+         "months outside 1000–35000 g, and length or height at those ages outside 45–140 cm, were set "
+         "to missing. Head circumference at 15 days used the bounds 25–60 cm, and head circumference "
+         "at 12 months used 30–60 cm. BMI was not recalculated. Columns whose names contained "
+         "Imputation or DeltaZ were excluded from the predictors and from the outcomes. A missing "
+         "predictor was filled only inside the training fold, with that fold’s median. A missing "
+         "outcome was left missing and the child was omitted from that window. Linear interpolation "
+         "between neighbouring visits, and addition of a category-specific mean change from 36 to 48 "
+         "months, were not used, because both require a later measurement or a mean taken from "
+         "children who already have that later measurement."),
+        (3, "Outcomes"),
+        (0,
+         "Two tasks were analysed separately and were not scored with each other’s metrics. "
+         "Strategy 1 classified the category of the next stored Z-score for height-for-age, "
+         "weight-for-age, and BMI-for-age. The cuts were −3 and −2. A value at or below −3 was "
+         "severe short stature, severe underweight, or severe low BMI-for-age. A value above −3 and "
+         "at or below −2 was short stature, underweight, or moderate low BMI-for-age. A value above "
+         "−2, including a high Z-score, was Not_low. The low BMI-for-age labels are BMI-for-age "
+         "categories. A three-class model was fit only when every class contained at least two "
+         "children. Otherwise the outcome was binary, Z at or below −2 versus Not_low, and the "
+         "results table names that restriction. The 12-month height Z-score was ht_1y_zscore. Weight "
+         "Z at 36 and 48 months was wt_3y_zscore and wt_4y_zscore. BMI-for-age Z at 48 months was "
+         "BMI_4y_zscore."),
+        (0,
+         "Strategy 2 predicted delta Z, defined as the next original Z-score minus the original "
+         "Z-score at the current age, and only when both values were observed. Delta Z was not "
+         "imputed. The same windows were used: birth to 6 months, 6 to 12, 12 to 18, 18 to 24, "
+         "24 to 36, and 36 to 48 months. The first four intervals are 6 months and the last two are "
+         "12 months. The interval length is constant inside one window, so it was not entered as a "
+         "covariate. A separate classifier labelled a large shift when the absolute change was at "
+         "least 0.67 multiplied by the interval in months divided by 6. The threshold is therefore "
+         "0.67 Z on a 6-month window and 1.34 Z on a 12-month window, which is the same monthly "
+         "velocity. This threshold is a study rule. Each window kept at most one row per child."),
+        (3, "Predictors"),
+        (0,
+         "Predictors for a visit at age t were an explicit list of columns whose registered age was "
+         "t or earlier, together with the time-invariant baseline fields. Column names were not "
+         "searched for an age token. The 36-month fields whose names contain the text 6m "
+         "(ht_36m_zscore, BMI_36m_zscore, height_36m_cm, and weight_36m_g) enter only a window with "
+         "t of at least 36 months. The next-visit Z-score was never a predictor of its own category "
+         "or of its own change. The primary set, S1, contained the seven baseline fields, their "
+         "missingness indicators, and raw height, raw weight, and Z-scores measured at or before t. "
+         "S2 omitted Z-scores. S3 omitted the baseline fields. S4 used Z-scores only. S5 used the "
+         "baseline fields and their missingness indicators only. S6 used raw height and weight only. "
+         "S7 used raw height, raw weight, and head circumference measured at or before t. There is "
+         "no weight-for-height column, so the list that had been called WHO growth indices is the "
+         "same list as S4, and S4 was fit once. S1 is the primary predictor set. The other sets are "
+         "sensitivity analyses. Strategy 2 was fit for S1 and S5 only."),
+        (3, "Validation, preprocessing, and models"),
+        (0,
+         "Validation was stratified group cross-validation on the national identifier, with shuffling "
+         "and random state 42. The number of folds was the smaller of 5 and the number of children "
+         "in the smallest outcome class. A window was not fit when that number was below 2. The "
+         "split was formed before imputation, scaling, removal of constant columns, class weights, "
+         "oversampling, and feature selection. Inside each training fold, missing predictors were "
+         "replaced by the training-fold median, columns with no variation in that fold were removed, "
+         "and the training-fold mean and population standard deviation were stored. The held-out "
+         "fold received those statistics. An observed value in the held-out fold was left unchanged. "
+         "Standardisation was applied to logistic regression, the support-vector classifier, the "
+         "multilayer perceptron, k-nearest neighbours, linear regression, support-vector regression, "
+         "and the information-criterion models. The tree models were left unscaled."),
+        (0,
+         "Hyperparameters were fixed before the out-of-fold results were examined, and they were not "
+         "searched. Logistic regression used balanced class weights and at most 500 iterations. The "
+         "random-forest classifier used 200 trees and balanced class weights. The support-vector "
+         "classifier used a radial-basis kernel, C = 1, and balanced class weights. The classifier "
+         "and the regressor multilayer perceptrons used hidden layers of 64 and 32 units and at most "
+         "200 iterations. k-nearest neighbours used k = 5, reduced only when the training fold had "
+         "fewer rows. XGBoost classification used 100 trees, depth 3, and learning rate 0.05, with "
+         "inverse-frequency sample weights. Random-forest regression used 200 trees. Gradient "
+         "boosting used 100 trees, depth 2, and learning rate 0.05. Support-vector regression used "
+         "a radial-basis kernel and C = 1. The multilayer perceptron and k-nearest neighbours were "
+         "trained after random oversampling of the training fold up to the majority-class count. "
+         "Class weights and oversampling were calculated from the training fold only."),
+        (0,
+         "Two reference rules were scored on the same folds. For Strategy 1, the majority baseline "
+         "predicted the most common class in the training fold, and the persistence baseline "
+         "predicted that the next category equalled the category at the current visit. Persistence "
+         "was scored on children whose current Z-score was observed. For Strategy 2, the references "
+         "were a prediction of zero change and a prediction of the training-fold mean change. "
+         "Forward selection by AIC and by BIC was run on the training fold only, and only for S1 and "
+         "S5. In Strategy 1 the search began with the 12 predictors that had the largest training-fold "
+         "ANOVA F statistic and then added at most five by multinomial logistic regression. In "
+         "Strategy 2 the search was ordinary least squares on the standardised training fold and "
+         "again added at most five predictors. The model chosen in the training fold was applied to "
+         "the held-out fold."),
+        (3, "Summaries"),
+        (0,
+         "Strategy 1 reports macro-F1 and, where class scores were available, macro one-versus-rest "
+         "ROC-AUC, together with macro sensitivity and macro specificity. Strategy 2 regression "
+         "reports R², RMSE, and MAE, and also RMSE and MAE divided by the interval length in months. "
+         "A negative R² means the predictions were worse than predicting the training-fold mean. "
+         "Strategy 2 classification of the velocity-matched shift reports ROC-AUC, sensitivity, "
+         "specificity, and F1. A regression row does not receive an area under the curve, and a "
+         "classification row does not receive R². Intervals are the 2.5th and 97.5th percentiles of "
+         "1000 bootstrap resamples of the pooled out-of-fold children. The models were not refit "
+         "inside the bootstrap."),
+    )
+
+
+def _add_blocks(document, blocks):
+    for level, text in blocks:
+        if level:
+            document.add_heading(text, level=level)
+        else:
+            document.add_paragraph(text)
+
+
 def _write_report(output, metrics, regression, classification, features, counts):
     try:
         from docx import Document
@@ -1477,56 +1604,8 @@ def _write_report(output, metrics, regression, classification, features, counts)
         "Weight Z at 36 and 48 months and BMI-for-age Z at 48 months are the stored columns "
         "wt_3y_zscore, wt_4y_zscore, and BMI_4y_zscore."
     )
-    document.add_heading("Methods", level=2)
-    document.add_paragraph(
-        "The source file is data-oct.csv, with 504 rows and 504 distinct national identifiers. "
-        "The child is the analysis unit. Stored Z-scores with an absolute value above 8 were set "
-        "to missing before either outcome was built. Birth weight outside 400 to 6000 g was set "
-        "to missing. BMI was not recalculated. Imputation columns and precomputed delta columns "
-        "were not predictors and were not outcomes. Pregnancy-loss history was not used. "
-        "Maternal underweight, gestational hypertension, and gestational diabetes use code 1 as "
-        "yes and code 2 as no; any other code, including code 3, is missing."
-    )
-    document.add_paragraph(
-        "Strategy 1 predicts the category of the next stored Z-score. The categories are "
-        "Z at or below -3, Z above -3 and at or below -2, and Z above -2. The last category "
-        "is named Not_low because it also contains high Z-scores. BMI-for-age categories are "
-        "Severe_low_BMI_for_age and Moderate_low_BMI_for_age. They are not weight-for-height "
-        "and they are not called wasting. A three-class model was fit only when every class "
-        "had at least two children. Otherwise the outcome was a binary deficit indicator and "
-        "that restriction is named in the table."
-    )
-    document.add_paragraph(
-        "Strategy 2 predicts delta Z, defined as Z at the next age minus Z at the current age, "
-        "only when both original Z-scores are observed. The intervals are 6, 6, 6, 6, 12, and "
-        "12 months. Because delta t is constant inside one window, it cannot be a covariate of "
-        "that window's model. Duration is accounted for by reporting RMSE and MAE per month and "
-        "by classifying a shift only when the absolute change is at least 0.67 times delta t / 6. "
-        "That flag is 0.67 Z on a 6-month window and 1.34 Z on a 12-month window, so both "
-        "represent the same monthly velocity. Regression rows report R2, RMSE, and MAE. "
-        "Classification rows report ROC-AUC, sensitivity, specificity, and F1. A regression row "
-        "does not receive an AUC."
-    )
-    document.add_paragraph(
-        "Validation is stratified group cross-validation on national identifier, with at most "
-        "five folds and never more folds than the smallest class count. Within each training "
-        "fold only, median imputation, removal of constant columns, standardization, class "
-        "weights or random oversampling, and AIC or BIC forward selection were fit and then "
-        "applied to the held-out fold. There is no interpolation from a future visit and no "
-        "imputation from a cohort-wide mean change. Hyperparameters were fixed before the "
-        "out-of-fold results were examined. AIC and BIC for Strategy 1 search the training-fold "
-        "ANOVA leading predictors, at most 12, and then add at most five. Intervals are "
-        "percentile intervals from 1000 bootstrap draws of the pooled out-of-fold children. "
-        "The models were not refit inside the bootstrap."
-    )
-    document.add_paragraph(
-        "S1 uses baseline fields, raw weight and height at or before t, and Z-scores at or "
-        "before t. S5 uses only the baseline fields and their missingness indicators. S4 uses "
-        "only Z-scores. In this file the WHO growth-index list is the same list as S4, because "
-        "there is no separate weight-for-height column; S4 was fit once and is flagged rather "
-        "than presented as a second experiment. Scenario comparisons other than S1 are "
-        "sensitivity analyses. S1 is the primary predictor set."
-    )
+    document.add_heading("Data analysis", level=2)
+    _add_blocks(document, _data_analysis_blocks())
     for image_name, caption in (
         ("strategy1_macro_f1_S1.png", "Figure. Out-of-fold macro-F1 for the primary predictor set. The persistence baseline predicts that the next category equals the category at the current visit."),
         ("strategy2_mae_per_month_S1.png", "Figure. Out-of-fold mean absolute error of delta Z, divided by the interval length in months."),
