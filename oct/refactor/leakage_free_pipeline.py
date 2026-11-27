@@ -1575,6 +1575,258 @@ def _data_analysis_blocks():
     )
 
 
+_MODEL_NAME = {
+    "Multinomial_Logistic": "multinomial logistic regression",
+    "MNLogit_AIC": "AIC multinomial logistic regression",
+    "MNLogit_BIC": "BIC multinomial logistic regression",
+    "Random_Forest": "random forest",
+    "Support_Vector_Classifier": "support-vector classifier",
+    "Neural_Network_MLP": "multilayer perceptron",
+    "KNN": "k-nearest neighbours",
+    "XGBoost": "XGBoost",
+    "Linear_Regression": "linear regression",
+    "OLS_AIC": "AIC linear regression",
+    "OLS_BIC": "BIC linear regression",
+    "Random_Forest_Regression": "random-forest regression",
+    "Gradient_Boosting_Regression": "gradient boosting",
+    "SVR": "support-vector regression",
+    "MLP_Regression": "multilayer perceptron regression",
+    "KNN_Regression": "k-nearest-neighbour regression",
+    "Logistic_Regression": "logistic regression",
+}
+_WINDOW_NAME = {
+    "birth_to_6m": "birth to 6 months",
+    "m6_to_12m": "6 to 12 months",
+    "m12_to_18m": "12 to 18 months",
+    "m18_to_24m": "18 to 24 months",
+    "m24_to_36m": "24 to 36 months",
+    "m36_to_48m": "36 to 48 months",
+}
+_INDICATOR_NAME = {
+    "HAZ": "height-for-age",
+    "WAZ": "weight-for-age",
+    "BAZ": "BMI-for-age",
+}
+
+
+def _nice_model(name):
+    return _MODEL_NAME.get(str(name), str(name).replace("_", " "))
+
+
+def _nice_window(name):
+    return _WINDOW_NAME.get(str(name), str(name))
+
+
+def _nice_indicator(name):
+    return _INDICATOR_NAME.get(str(name), str(name))
+
+
+def _task_phrase(window, indicator):
+    return f"{_nice_indicator(indicator)} from {_nice_window(window)}"
+
+
+def _results_and_conclusion(metrics, regression, classification):
+    """Narrative Results and Conclusion computed from the out-of-fold tables."""
+    if metrics.empty or regression.empty or classification.empty:
+        empty = [(0, "The out-of-fold tables were empty, so no result is stated.")]
+        return empty, empty
+    baselines = {"Majority_baseline", "Persistence_baseline"}
+    primary = metrics.loc[metrics["scenario"].eq("S1_All_Data")].copy()
+    majority = primary.loc[primary["model"].eq("Majority_baseline")]
+    tasks = list(majority.groupby(["window", "indicator"], sort=False).groups)
+    n_values = majority["n_children"].astype(int)
+    early = majority.loc[majority["window"].isin(["birth_to_6m", "m6_to_12m"]), "n_children"].astype(int)
+    late = majority.loc[majority["window"].eq("m36_to_48m"), "n_children"].astype(int)
+    highest_accuracy = majority.loc[majority["accuracy"].idxmax()]
+    binary = primary.loc[primary["outcome_level"].astype(str).str.startswith("binary")]
+    binary_tasks = binary.groupby(["window", "indicator"], sort=False).head(1)
+
+    paired_gaps = []
+    separated = []
+    for window, indicator in tasks:
+        group = primary.loc[primary["window"].eq(window) & primary["indicator"].eq(indicator)]
+        persistence = group.loc[group["model"].eq("Persistence_baseline")]
+        fitted = group.loc[~group["model"].isin(baselines) & group["paired_macro_f1"].notna()]
+        if persistence.empty or fitted.empty:
+            continue
+        persistence_row = persistence.iloc[0]
+        best = fitted.loc[fitted["paired_macro_f1"].idxmax()]
+        gap = float(best["paired_macro_f1"]) - float(persistence_row["macro_f1"])
+        intervals_separate = float(best["macro_f1_ci_low"]) > float(persistence_row["macro_f1_ci_high"])
+        record = (window, indicator, best, persistence_row, gap)
+        paired_gaps.append(record)
+        if intervals_separate:
+            separated.append(record)
+    paired_gaps.sort(key=lambda item: item[4])
+
+    s5_best = []
+    s4_best = []
+    for scenario, store in (("S5_Base_Only", s5_best), ("S4_Zscore_Only", s4_best)):
+        subset = metrics.loc[metrics["scenario"].eq(scenario) & ~metrics["model"].isin(baselines)]
+        for (_, _), group in subset.groupby(["window", "indicator"], sort=False):
+            store.append(float(group["macro_f1"].max()))
+
+    regression_primary = regression.loc[regression["scenario"].eq("S1_All_Data")]
+    regression_models = regression_primary.loc[~regression_primary["model"].isin(["Mean_baseline", "Zero_change_baseline"])]
+    regression_best = []
+    for (window, indicator), group in regression_models.groupby(["window", "indicator"], sort=False):
+        regression_best.append(group.loc[group["r2"].idxmax()])
+    regression_above_zero = [row for row in regression_best if float(row["r2_ci_low"]) > 0]
+    birth_regression = [
+        row for row in regression_best if row["window"] == "birth_to_6m"
+    ]
+
+    classification_primary = classification.loc[classification["scenario"].eq("S1_All_Data")]
+    classification_models = classification_primary.loc[~classification_primary["model"].eq("Majority_baseline")]
+    classification_best = []
+    for (window, indicator), group in classification_models.groupby(["window", "indicator"], sort=False):
+        classification_best.append(group.loc[group["roc_auc"].idxmax()])
+    classification_above = [row for row in classification_best if float(row["roc_auc_ci_low"]) > 0.5]
+    stable_classification = [
+        row for row in classification_above if int(row["n_positive"]) >= 50
+    ]
+    stable_classification.sort(key=lambda row: float(row["roc_auc"]), reverse=True)
+    late_classification = [row for row in classification_best if row["window"] == "m36_to_48m"]
+
+    binary_sentence = ""
+    if not binary_tasks.empty:
+        described = []
+        for _, row in binary_tasks.iterrows():
+            described.append(
+                f"{_task_phrase(row['window'], row['indicator'])} ({row['class_counts']}; n={int(row['n_children'])})"
+            )
+        binary_sentence = (
+            " One task was fit as a binary deficit indicator because one of the three classes contained fewer than two children: "
+            + "; ".join(described)
+            + "."
+        )
+
+    separated_sentences = []
+    for window, indicator, best, persistence_row, _gap in separated:
+        separated_sentences.append(
+            f"For {_task_phrase(window, indicator)}, the {_nice_model(best['model'])} had macro-F1 "
+            f"{best['macro_f1_fmt']} and {float(best['paired_macro_f1']):.3f} among children with an observed current category, "
+            f"against persistence {persistence_row['macro_f1_fmt']} on {int(persistence_row['n_children'])} of {int(best['n_children'])} children."
+        )
+    if separated_sentences:
+        separation_text = " ".join(separated_sentences)
+    else:
+        separation_text = "No task had a model interval lying entirely above the persistence interval."
+    weakest = paired_gaps[0]
+    weak_window, weak_indicator, _weak_best, weak_persistence, _weak_gap = weakest
+
+    birth_bits = []
+    for row in birth_regression:
+        birth_bits.append(
+            f"{_nice_indicator(row['indicator'])} {_nice_model(row['model'])} R² {row['r2_fmt']}, MAE {row['mae_fmt']}"
+        )
+    later_above = [row for row in regression_above_zero if row["window"] in {"m24_to_36m", "m36_to_48m"}]
+    if later_above:
+        later_text = " After 24 months, the interval lay above zero for " + "; ".join(
+            f"{_task_phrase(row['window'], row['indicator'])} ({_nice_model(row['model'])}, R² {row['r2_fmt']}, n={int(row['n_children'])})"
+            for row in later_above
+        ) + "."
+    else:
+        later_text = " After 24 months, every best-model interval included zero."
+
+    stable_bits = []
+    for row in stable_classification[:3]:
+        stable_bits.append(
+            f"{_task_phrase(row['window'], row['indicator'])} {_nice_model(row['model'])} "
+            f"{row['roc_auc_fmt']}, sensitivity {float(row['sensitivity']):.3f}, "
+            f"{int(row['n_positive'])} of {int(row['n_children'])} children positive"
+        )
+    late_bits = []
+    for row in late_classification:
+        late_bits.append(
+            f"{_nice_indicator(row['indicator'])} {int(row['n_positive'])}/{int(row['n_children'])} positive, "
+            f"best sensitivity {float(row['sensitivity']):.3f}"
+        )
+    early_shift = classification_primary.loc[
+        classification_primary["window"].eq("birth_to_6m") & classification_primary["model"].eq("Majority_baseline")
+    ]
+
+    results = [
+        (0,
+         "The estimates below are out-of-fold predictions for the primary predictor set, S1. "
+         "Each interval is the 2.5th to 97.5th percentile of 1000 bootstrap resamples of those predictions. "
+         "The tables in this report list S1. The Strategy 1 table shows its first 40 rows. "
+         "Every model, scenario, and window is in Manuscript_ready_model_results.xlsx."),
+        (0,
+         f"A next Z-score was available for {int(early.min())} to {int(early.max())} children in the birth-to-6-month and 6-to-12-month windows, "
+         f"and for {int(late.min())} to {int(late.max())} children from 36 to 48 months. "
+         f"Across all 18 tasks the analysis size ranged from {int(n_values.min())} to {int(n_values.max())}. "
+         f"Not_low was the majority class. Predicting that class produced an accuracy of "
+         f"{float(highest_accuracy['accuracy']):.3f} for {_task_phrase(highest_accuracy['window'], highest_accuracy['indicator'])}, "
+         f"with a macro-F1 of {highest_accuracy['macro_f1_fmt']}. "
+         "Macro-F1 is the classification summary, because accuracy follows the size of the Not_low class."
+         + binary_sentence),
+        (0,
+         f"Persistence predicts that the next category equals the current category, and it is scored only when the current Z-score was observed. "
+         f"On that paired comparison the best fitted model had a higher macro-F1 in {sum(item[4] > 0 for item in paired_gaps)} of {len(paired_gaps)} tasks. "
+         f"The bootstrap interval of the model lay entirely above the persistence interval in {len(separated)} "
+         f"{'task' if len(separated) == 1 else 'tasks'}. {separation_text} "
+         f"The largest advantage for persistence was {_task_phrase(weak_window, weak_indicator)}, "
+         f"where persistence macro-F1 was {weak_persistence['macro_f1_fmt']}."),
+        (0,
+         "The baseline-only sensitivity set uses sex, gestational age, birth order, maternal age during pregnancy, "
+         "maternal underweight, gestational hypertension, and gestational diabetes. "
+         f"Its best macro-F1 across tasks ranged from {min(s5_best):.3f} to {max(s5_best):.3f}. "
+         f"The best macro-F1 in the Z-score-only set ranged from {min(s4_best):.3f} to {max(s4_best):.3f}. "
+         "The maternal and perinatal fields did not carry the classification on their own."),
+        (0,
+         f"Both Z-scores needed for a change were observed for {int(regression_primary.loc[regression_primary['window'].eq('birth_to_6m'), 'n_children'].min())} "
+         f"to {int(regression_primary.loc[regression_primary['window'].eq('birth_to_6m'), 'n_children'].max())} children from birth to 6 months "
+         f"and for {int(regression_primary.loc[regression_primary['window'].eq('m36_to_48m'), 'n_children'].min())} "
+         f"to {int(regression_primary.loc[regression_primary['window'].eq('m36_to_48m'), 'n_children'].max())} children from 36 to 48 months. "
+         "From birth to 6 months the best fits were " + "; ".join(birth_bits) + ". "
+         f"The best-model R² interval lay above zero in {len(regression_above_zero)} of {len(regression_best)} tasks."
+         + later_text
+         + " A negative R² means the predictions were worse than the training-fold mean."),
+        (0,
+         "The large-shift flag uses 0.67 Z on a 6-month window and 1.34 Z on a 12-month window. "
+         "From birth to 6 months the positive counts were "
+         + ", ".join(
+             f"{int(row['n_positive'])}/{int(row['n_children'])} for {_nice_indicator(row['indicator'])}"
+             for _, row in early_shift.iterrows()
+         )
+         + ". "
+         f"The best ROC-AUC had an interval entirely above 0.50 in {len(classification_above)} of {len(classification_best)} tasks. "
+         "Where at least 50 children met the flag, the highest values were " + "; ".join(stable_bits) + ". "
+         "From 36 to 48 months the counts were " + "; ".join(late_bits) + "."),
+    ]
+    if separated:
+        separated_phrase = "; ".join(
+            _task_phrase(window, indicator) for window, indicator, _best, _persistence, _gap in separated
+        )
+    else:
+        separated_phrase = "no task"
+    birth_r2 = [float(row["r2"]) for row in birth_regression]
+    birth_mae = [float(row["mae"]) for row in birth_regression]
+    late_height = next(row for row in late_classification if row["indicator"] == "HAZ")
+    late_weight = next(row for row in late_classification if row["indicator"] == "WAZ")
+    conclusion = [
+        (0,
+         "The next nutritional category in this file was largely the category already known at the current visit. "
+         f"A fitted model separated from that persistence rule in {len(separated)} of {len(paired_gaps)} tasks: {separated_phrase}. "
+         "Sex, gestational age, birth order, maternal age, maternal underweight, gestational hypertension, and gestational diabetes did not recover the next category when used alone."),
+        (0,
+         f"The change in Z-score from birth to 6 months was partly predictable, with R² from {min(birth_r2):.3f} to {max(birth_r2):.3f} "
+         f"and mean absolute error from {min(birth_mae):.3f} to {max(birth_mae):.3f} Z-score units. "
+         f"In {len(regression_best) - len(regression_above_zero)} of {len(regression_best)} tasks the R² interval included zero or lay below it. "
+         f"The large-shift flag was above chance in {len(classification_above)} of {len(classification_best)} tasks. "
+         "Where at least 50 children met the flag, sensitivity of the best model remained between "
+         f"{min(float(row['sensitivity']) for row in stable_classification):.3f} and {max(float(row['sensitivity']) for row in stable_classification):.3f}. "
+         f"From 36 to 48 months, {int(late_height['n_positive'])} children met the height flag and {int(late_weight['n_positive'])} met the weight flag. "
+         f"The best models for those two indicators had sensitivity {float(late_height['sensitivity']):.3f} and {float(late_weight['sensitivity']):.3f}."),
+        (0,
+         "These figures are internal validation on the 504 children in data-oct.csv. "
+         "An external cohort, the growth reference used to create the stored Z-scores, and a documented sampling frame are still required before any clinical use. "
+         "The 0.67 rule is a study threshold. This report does not claim TRIPOD+AI compliance for the study."),
+    ]
+    return results, conclusion
+
+
 def _add_blocks(document, blocks):
     for level, text in blocks:
         if level:
@@ -1614,12 +1866,9 @@ def _write_report(output, metrics, regression, classification, features, counts)
         if image.exists():
             document.add_picture(str(image), width=Inches(6.4))
             document.add_paragraph(caption)
-    document.add_heading("Primary results", level=2)
-    document.add_paragraph(
-        "Formatted estimates are the out-of-fold point estimate followed by the 95 percent "
-        "bootstrap interval. The complete algorithm and scenario grid is in the Excel workbook. "
-        "A negative R2 means the model was worse than predicting the training-fold mean."
-    )
+    results_blocks, conclusion_blocks = _results_and_conclusion(metrics, regression, classification)
+    document.add_heading("Results", level=2)
+    _add_blocks(document, results_blocks)
     if not metrics.empty:
         show = metrics.loc[metrics["scenario"] == "S1_All_Data", [
             "window", "indicator", "model", "n_children", "macro_f1_fmt", "macro_ovr_auc_fmt"
@@ -1644,17 +1893,8 @@ def _write_report(output, metrics, regression, classification, features, counts)
                 frequent[["strategy", "window", "indicator", "scenario", "criterion", "selected_features", "information_criterion"]],
                 "Features selected in at least half of the training folds",
             )
-    document.add_heading("What this validation does not establish", level=2)
-    document.add_paragraph(
-        "Child-level cross-validation, a prespecified predictor list, and separated metrics "
-        "address the internal-validation items needed for a TRIPOD+AI style report. They do "
-        "not make the study TRIPOD+AI compliant. Sampling is still unresolved, there is no "
-        "external test cohort, the growth reference used to create the stored Z-scores was "
-        "not in the file, and several study-administration items remain author queries. "
-        "These models are not a clinical tool. The 0.67 rule remains a study-specific flag."
-    )
-    if not counts.empty:
-        document.add_paragraph(f"Window-specific sample sizes are in the workbook. Rows in the class-count sheet: {len(counts)}.")
+    document.add_heading("Conclusion", level=2)
+    _add_blocks(document, conclusion_blocks)
     document.save(output / "Leakage_free_model_report.docx")
 
 
