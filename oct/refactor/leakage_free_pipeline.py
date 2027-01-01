@@ -331,6 +331,36 @@ def assert_predictors(columns, t_months, target_columns):
             raise AssertionError(f"Combined scenario lost {required}")
 
 
+def future_z_columns(t_months):
+    """Return every stored Z-score column registered after visit t."""
+    return tuple(
+        column
+        for indicator in Z_COLUMN
+        for age, column in Z_COLUMN[indicator].items()
+        if age > t_months
+    )
+
+
+def assert_no_future_predictors(columns, t_months, target_columns):
+    """Hard runtime guard: no target, future Z-score, or later visit enters X."""
+    selected = set(columns)
+    target_set = set(target_columns)
+    future_z = set(future_z_columns(t_months))
+    leaked_target = selected & target_set
+    leaked_future_z = selected & future_z
+    leaked_age = {
+        column for column in selected
+        if column in COLUMN_AGE and COLUMN_AGE[column] > t_months
+    }
+    if leaked_target or leaked_future_z or leaked_age:
+        raise AssertionError(
+            "Future/target leakage guard failed: "
+            f"target={sorted(leaked_target)}, future_z={sorted(leaked_future_z)}, "
+            f"later_age={sorted(leaked_age)}"
+        )
+    assert_predictors(columns, t_months, target_columns)
+
+
 def test_allowlists():
     """Lock the column registry against the substring bug and the renamed Z columns."""
     legacy_tokens = ("birth", "6m")
@@ -368,6 +398,15 @@ def test_allowlists():
         raise AssertionError("Day-15 head circumference is missing after birth")
     if "headcirc_1y_cm" in allowlist("S7_Anthropometry", 6):
         raise AssertionError("12-month head circumference entered the 6-month window")
+    for t_months in (0, 6, 12, 18, 24, 36, 48):
+        for scenario in SCENARIOS:
+            columns = allowlist(scenario, t_months)
+            assert_no_future_predictors(columns, t_months, [])
+            for column in columns:
+                if column in COLUMN_AGE and COLUMN_AGE[column] > t_months:
+                    raise AssertionError(
+                        f"Future column {column} entered {scenario} at t={t_months}"
+                    )
     if Z_COLUMN["HAZ"][12] != "ht_1y_zscore":
         raise AssertionError("12-month height Z-score must be ht_1y_zscore")
     if Z_COLUMN["WAZ"][36] != "wt_3y_zscore" or Z_COLUMN["WAZ"][48] != "wt_4y_zscore":
@@ -1088,7 +1127,11 @@ def run_strategy_1(cleaned, windows, draws, logger):
                 continue
             for scenario in SCENARIOS:
                 columns = allowlist(scenario, window["t"])
-                assert_predictors(columns, window["t"], [target_column, Z_COLUMN[indicator][window["t_next"]]])
+                assert_no_future_predictors(
+                    columns,
+                    window["t"],
+                    [target_column, Z_COLUMN[indicator][window["t_next"]]],
+                )
                 if target_column in columns:
                     raise AssertionError("Next-visit Z-score is a predictor")
                 splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=RANDOM_STATE)
@@ -1284,7 +1327,7 @@ def run_strategy_2(cleaned, windows, draws, logger):
                 continue
             for scenario in ("S1_All_Data", "S5_Base_Only"):
                 columns = allowlist(scenario, window["t"])
-                assert_predictors(columns, window["t"], [upcoming])
+                assert_no_future_predictors(columns, window["t"], [upcoming])
                 if upcoming in columns:
                     raise AssertionError("Future Z-score entered the delta model")
                 if scenario == "S1_All_Data" and current not in columns:
