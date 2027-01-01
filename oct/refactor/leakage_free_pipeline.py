@@ -536,6 +536,64 @@ def _bootstrap_ci(y, pred, scorer, draws, seed_key):
     return point, float(low), float(high), len(samples)
 
 
+def _paired_bootstrap_diff(y, model_pred, persistence_pred, labels, draws, seed_key):
+    y = np.asarray(y)
+    model_pred = np.asarray(model_pred)
+    persistence_pred = np.asarray(persistence_pred)
+    present = [label for label in labels if np.sum(y == label) > 0]
+    if len(present) < 2:
+        return np.nan, np.nan, np.nan, 0
+    model_f1 = float(f1_score(
+        y, model_pred, average="macro", labels=present, zero_division=0
+    ))
+    persistence_f1 = float(f1_score(
+        y, persistence_pred, average="macro", labels=present, zero_division=0
+    ))
+    point = model_f1 - persistence_f1
+    generator = np.random.default_rng(RANDOM_STATE + sum(ord(character) for character in seed_key) % 100000)
+    samples = []
+    for _ in range(draws):
+        index = generator.integers(0, len(y), len(y))
+        model_draw = float(f1_score(
+            y[index], model_pred[index], average="macro", labels=present, zero_division=0
+        ))
+        persistence_draw = float(f1_score(
+            y[index], persistence_pred[index], average="macro", labels=present, zero_division=0
+        ))
+        samples.append(model_draw - persistence_draw)
+    return _interval(point, samples, draws)
+
+
+def _aligned_paired_predictions(model_pooled, persistence_pooled):
+    model = pd.DataFrame({
+        "id": np.concatenate(model_pooled["id"]),
+        "y": np.concatenate(model_pooled["y"]),
+        "pred": np.concatenate(model_pooled["pred"]),
+        "paired": np.concatenate(model_pooled["paired"]),
+    })
+    persistence = pd.DataFrame({
+        "id": np.concatenate(persistence_pooled["id"]),
+        "y": np.concatenate(persistence_pooled["y"]),
+        "pred": np.concatenate(persistence_pooled["pred"]),
+        "paired": np.concatenate(persistence_pooled["paired"]),
+    })
+    merged = model.merge(persistence, on="id", suffixes=("_model", "_persistence"))
+    usable = (
+        merged["paired_model"].to_numpy(dtype=bool)
+        & merged["paired_persistence"].to_numpy(dtype=bool)
+        & pd.notna(merged["pred_model"]).to_numpy()
+        & pd.notna(merged["pred_persistence"]).to_numpy()
+    )
+    merged = merged.loc[usable]
+    if not merged["y_model"].equals(merged["y_persistence"]):
+        raise AssertionError("Aligned model and persistence outcomes differ")
+    return (
+        merged["y_model"].to_numpy(),
+        merged["pred_model"].to_numpy(),
+        merged["pred_persistence"].to_numpy(),
+    )
+
+
 def _labels_present(y, labels):
     return [label for label in labels if np.sum(np.asarray(y) == label) > 0]
 
@@ -1135,6 +1193,22 @@ def run_strategy_1(cleaned, windows, draws, logger):
                         row["paired_macro_f1"] = float(f1_score(
                             paired_y, paired_pred, average="macro", labels=present, zero_division=0
                         )) if len(present) >= 2 else np.nan
+                        aligned_y, aligned_model_pred, aligned_persistence_pred = _aligned_paired_predictions(
+                            pooled[model_name], pooled["Persistence_baseline"]
+                        )
+                        if len(aligned_y) >= 5:
+                            point, low, high, used = _paired_bootstrap_diff(
+                                aligned_y,
+                                aligned_model_pred,
+                                aligned_persistence_pred,
+                                labels,
+                                draws,
+                                f"s1-paired-{window['name']}-{indicator}-{scenario}-{model_name}",
+                            )
+                            row["paired_diff_point"] = point
+                            row["paired_diff_ci_low"] = low
+                            row["paired_diff_ci_high"] = high
+                            row["paired_diff_bootstrap_draws"] = used
                     metric_rows.append(row)
                 for criterion, model_name in (("aic", "MNLogit_AIC"), ("bic", "MNLogit_BIC")):
                     folds_done = selected_folds[criterion]
@@ -1571,7 +1645,14 @@ def _data_analysis_blocks():
          "specificity, and F1. A regression row does not receive an area under the curve, and a "
          "classification row does not receive R². Intervals are the 2.5th and 97.5th percentiles of "
          "1000 bootstrap resamples of the pooled out-of-fold children. The models were not refit "
-         "inside the bootstrap."),
+         "inside the bootstrap. For the Persistence comparison, model and Persistence predictions "
+         "were aligned by child identifier. In each bootstrap draw, the same child-level resample "
+         "index was applied to both predictions. Macro-F1 was calculated for the model and "
+         "Persistence on that resample, and ΔF1 = F1model − F1Persistence was calculated. The "
+         "2.5th and 97.5th percentiles of the paired ΔF1 distribution formed the 95% CI. A paired "
+         "CI entirely above zero was evidence of model superiority; zero inside the interval did "
+         "not establish statistical superiority. Separate CIs for the two methods were not used "
+         "to decide superiority."),
     )
 
 
@@ -1651,8 +1732,8 @@ def _results_and_conclusion(metrics, regression, classification):
             continue
         persistence_row = persistence.iloc[0]
         best = fitted.loc[fitted["paired_macro_f1"].idxmax()]
-        gap = float(best["paired_macro_f1"]) - float(persistence_row["macro_f1"])
-        intervals_separate = float(best["macro_f1_ci_low"]) > float(persistence_row["macro_f1_ci_high"])
+        gap = float(best["paired_diff_point"])
+        intervals_separate = float(best["paired_diff_ci_low"]) > 0
         record = (window, indicator, best, persistence_row, gap)
         paired_gaps.append(record)
         if intervals_separate:
@@ -1706,12 +1787,13 @@ def _results_and_conclusion(metrics, regression, classification):
         separated_sentences.append(
             f"For {_task_phrase(window, indicator)}, the {_nice_model(best['model'])} had macro-F1 "
             f"{best['macro_f1_fmt']} and {float(best['paired_macro_f1']):.3f} among children with an observed current category, "
-            f"against persistence {persistence_row['macro_f1_fmt']} on {int(persistence_row['n_children'])} of {int(best['n_children'])} children."
+            f"against persistence {persistence_row['macro_f1_fmt']} on {int(persistence_row['n_children'])} of {int(best['n_children'])} children. "
+            f"The paired 95% CI for ΔF1 was {float(best['paired_diff_ci_low']):.3f} to {float(best['paired_diff_ci_high']):.3f}."
         )
     if separated_sentences:
         separation_text = " ".join(separated_sentences)
     else:
-        separation_text = "No task had a model interval lying entirely above the persistence interval."
+        separation_text = "No task had a paired 95% CI for ΔF1 entirely above zero."
     weakest = paired_gaps[0]
     weak_window, weak_indicator, _weak_best, weak_persistence, _weak_gap = weakest
 
@@ -1764,7 +1846,7 @@ def _results_and_conclusion(metrics, regression, classification):
         (0,
          f"Persistence predicts that the next category equals the current category, and it is scored only when the current Z-score was observed. "
          f"On that paired comparison the best fitted model had a higher macro-F1 in {sum(item[4] > 0 for item in paired_gaps)} of {len(paired_gaps)} tasks. "
-         f"The bootstrap interval of the model lay entirely above the persistence interval in {len(separated)} "
+         f"The paired 95% CI for ΔF1=F1model−F1Persistence lay entirely above zero in {len(separated)} "
          f"{'task' if len(separated) == 1 else 'tasks'}. {separation_text} "
          f"The largest advantage for persistence was {_task_phrase(weak_window, weak_indicator)}, "
          f"where persistence macro-F1 was {weak_persistence['macro_f1_fmt']}."),
@@ -1808,7 +1890,7 @@ def _results_and_conclusion(metrics, regression, classification):
     conclusion = [
         (0,
          "The next nutritional category in this file was largely the category already known at the current visit. "
-         f"A fitted model separated from that persistence rule in {len(separated)} of {len(paired_gaps)} tasks: {separated_phrase}. "
+         f"The paired 95% CI for ΔF1 lay entirely above zero in {len(separated)} of {len(paired_gaps)} tasks: {separated_phrase}. "
          "Sex, gestational age, birth order, maternal age, maternal underweight, gestational hypertension, and gestational diabetes did not recover the next category when used alone."),
         (0,
          f"The change in Z-score from birth to 6 months was partly predictable, with R² from {min(birth_r2):.3f} to {max(birth_r2):.3f} "
